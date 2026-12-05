@@ -272,7 +272,7 @@ public class MainActivity extends Activity {
         private final Paint padPressPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint padBorderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
-        private final Rect srcRect = new Rect(0, 0, 480, 800);
+        private final Rect srcRect = new Rect(0, 0, 240, 400);
         private final RectF rectGame = new RectF();
         private final RectF rectOpsiBtn = new RectF();
 
@@ -374,10 +374,10 @@ public class MainActivity extends Activity {
                 rectGame.set(dx, dy, dx + dw, dy + dh);
             }
 
-            float btnW = 68f * density;
-            float btnH = 28f * density;
+            float btnW = 64f * density;
+            float btnH = 26f * density;
             float rEdge = w - safeRight - 10f * density;
-            float tEdge = safeTop + 8f * density;
+            float tEdge = Math.max(safeTop + 8f * density, h * 0.145f);
             rectOpsiBtn.set(rEdge - btnW, tEdge, rEdge, tEdge + btnH);
             textPaint.setTextSize(11f * density);
 
@@ -474,12 +474,12 @@ public class MainActivity extends Activity {
 
         private int mapX(float tx) {
             if (rectGame.width() <= 0) return 0;
-            return Math.max(0, Math.min(479, Math.round((tx - rectGame.left) * 480f / rectGame.width())));
+            return Math.max(0, Math.min(239, Math.round((tx - rectGame.left) * 240f / rectGame.width())));
         }
 
         private int mapY(float ty) {
             if (rectGame.height() <= 0) return 0;
-            return Math.max(0, Math.min(799, Math.round((ty - rectGame.top) * 800f / rectGame.height())));
+            return Math.max(0, Math.min(399, Math.round((ty - rectGame.top) * 400f / rectGame.height())));
         }
 
         @Override

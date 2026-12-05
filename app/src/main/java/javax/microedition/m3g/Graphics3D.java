@@ -284,6 +284,97 @@ public class Graphics3D {
         render(vb, ib, app, transform, -1);
     }
 
+    // Reusable scratch arrays for near-plane clipping (up to 4 vertices x 6 floats: cx, cy, cz, cw, u, v)
+    private final float[] clipIn = new float[3 * 6];
+    private final float[] clipOut = new float[4 * 6];
+
+    private void rasterizeTriangle(
+            float cx0, float cy0, float cz0, float cw0, float u0, float v0,
+            float cx1, float cy1, float cz1, float cw1, float u1, float v1,
+            float cx2, float cy2, float cz2, float cw2, float u2, float v2,
+            int bw, int clipMinX, int clipMinY, int clipMaxX, int clipMaxY,
+            int culling, int winding, boolean depthTest, boolean depthWrite,
+            int blendMode, int flatColor, boolean hasTex,
+            int[] texPix, int texW, int texH, boolean repeatS, boolean repeatT) {
+
+        if (cw0 <= 0.001f || cw1 <= 0.001f || cw2 <= 0.001f) return;
+
+        float iw0 = 1f / cw0, iw1 = 1f / cw1, iw2 = 1f / cw2;
+        float x0 = vpX + (cx0 * iw0 * 0.5f + 0.5f) * vpW;
+        float y0 = vpY + (0.5f - cy0 * iw0 * 0.5f) * vpH;
+        float z0 = cz0 * iw0 * 0.5f + 0.5f;
+
+        float x1 = vpX + (cx1 * iw1 * 0.5f + 0.5f) * vpW;
+        float y1 = vpY + (0.5f - cy1 * iw1 * 0.5f) * vpH;
+        float z1 = cz1 * iw1 * 0.5f + 0.5f;
+
+        float x2 = vpX + (cx2 * iw2 * 0.5f + 0.5f) * vpW;
+        float y2 = vpY + (0.5f - cy2 * iw2 * 0.5f) * vpH;
+        float z2 = cz2 * iw2 * 0.5f + 0.5f;
+
+        float area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+        if (Math.abs(area) < 0.05f) return;
+        if (culling != PolygonMode.CULL_NONE) {
+            boolean isFront = (winding == PolygonMode.WINDING_CCW) ? (area < 0f) : (area > 0f);
+            if (culling == PolygonMode.CULL_BACK && !isFront) return;
+            if (culling == PolygonMode.CULL_FRONT && isFront) return;
+        }
+
+        int minX = Math.max(clipMinX, (int) Math.floor(Math.min(x0, Math.min(x1, x2))));
+        int maxX = Math.min(clipMaxX, (int) Math.ceil(Math.max(x0, Math.max(x1, x2))));
+        int minY = Math.max(clipMinY, (int) Math.floor(Math.min(y0, Math.min(y1, y2))));
+        int maxY = Math.min(clipMaxY, (int) Math.ceil(Math.max(y0, Math.max(y1, y2))));
+        if (minX > maxX || minY > maxY) return;
+
+        float invArea = 1f / area;
+        for (int py = minY; py <= maxY; py++) {
+            float fy = py + 0.5f;
+            int rowOff = py * bw;
+            for (int px = minX; px <= maxX; px++) {
+                float fx = px + 0.5f;
+                float e0 = (x1 - x0) * (fy - y0) - (y1 - y0) * (fx - x0);
+                float e1 = (x2 - x1) * (fy - y1) - (y2 - y1) * (fx - x1);
+                float e2 = (x0 - x2) * (fy - y2) - (y0 - y2) * (fx - x2);
+                if (area < 0f) {
+                    if (e0 > 0f || e1 > 0f || e2 > 0f) continue;
+                } else {
+                    if (e0 < 0f || e1 < 0f || e2 < 0f) continue;
+                }
+
+                float b0 = e1 * invArea;
+                float b1 = e2 * invArea;
+                float b2 = 1f - b0 - b1;
+                float z = b0 * z0 + b1 * z1 + b2 * z2;
+                if (z < 0f || z > 1f) continue;
+
+                int idx = rowOff + px;
+                if (depthTest && z > depthBuf[idx]) continue;
+
+                int srcCol = flatColor;
+                if (hasTex && texPix != null) {
+                    float wInv = b0 * iw0 + b1 * iw1 + b2 * iw2;
+                    float u, v;
+                    if (wInv > 1e-6f) {
+                        u = (b0 * u0 * iw0 + b1 * u1 * iw1 + b2 * u2 * iw2) / wInv;
+                        v = (b0 * v0 * iw0 + b1 * v1 * iw1 + b2 * v2 * iw2) / wInv;
+                    } else {
+                        u = b0 * u0 + b1 * u1 + b2 * u2;
+                        v = b0 * v0 + b1 * v1 + b2 * v2;
+                    }
+                    int tx = sampleCoord(u, texW, repeatS);
+                    int ty = sampleCoord(v, texH, repeatT);
+                    srcCol = texPix[ty * texW + tx];
+                }
+
+                if (blendMode == CompositingMode.ALPHA && (srcCol >>> 24) < 8) continue;
+                if (depthWrite) depthBuf[idx] = z;
+                colorBuf[idx] = (blendMode == CompositingMode.REPLACE)
+                        ? (srcCol | 0xFF000000)
+                        : blendPixel(colorBuf[idx], srcCol, blendMode);
+            }
+        }
+    }
+
     public void render(VertexBuffer vb, IndexBuffer ib, Appearance app, Transform transform, int scope) {
         if (vb == null || ib == null || targetGraphics == null) return;
         Bitmap bm = targetGraphics.getBitmap();
@@ -359,39 +450,19 @@ public class Graphics3D {
         int clipMaxX = Math.min(bw - 1, vpX + vpW - 1);
         int clipMaxY = Math.min(bh - 1, vpY + vpH - 1);
 
+        boolean hasTex = (texArr != null && texPix != null);
         for (int i = 0; i + 2 < idxCount; i += 3) {
             int i0 = triIndices[i], i1 = triIndices[i + 1], i2 = triIndices[i + 2];
             int p0 = i0 * 4, p1 = i1 * 4, p2 = i2 * 4;
-            float w0 = vPos[p0 + 3], w1 = vPos[p1 + 3], w2 = vPos[p2 + 3];
-            if (w0 <= 0.001f || w1 <= 0.001f || w2 <= 0.001f) continue;
+            float cx0 = vPos[p0], cy0 = vPos[p0 + 1], cz0 = vPos[p0 + 2], cw0 = vPos[p0 + 3];
+            float cx1 = vPos[p1], cy1 = vPos[p1 + 1], cz1 = vPos[p1 + 2], cw1 = vPos[p1 + 3];
+            float cx2 = vPos[p2], cy2 = vPos[p2 + 1], cz2 = vPos[p2 + 2], cw2 = vPos[p2 + 3];
 
-            float iw0 = 1f / w0, iw1 = 1f / w1, iw2 = 1f / w2;
-            float x0 = vpX + (vPos[p0] * iw0 * 0.5f + 0.5f) * vpW;
-            float y0 = vpY + (0.5f - vPos[p0 + 1] * iw0 * 0.5f) * vpH;
-            float z0 = vPos[p0 + 2] * iw0 * 0.5f + 0.5f;
-
-            float x1 = vpX + (vPos[p1] * iw1 * 0.5f + 0.5f) * vpW;
-            float y1 = vpY + (0.5f - vPos[p1 + 1] * iw1 * 0.5f) * vpH;
-            float z1 = vPos[p1 + 2] * iw1 * 0.5f + 0.5f;
-
-            float x2 = vpX + (vPos[p2] * iw2 * 0.5f + 0.5f) * vpW;
-            float y2 = vpY + (0.5f - vPos[p2 + 1] * iw2 * 0.5f) * vpH;
-            float z2 = vPos[p2 + 2] * iw2 * 0.5f + 0.5f;
-
-            // Screen-space signed area (y is down, so CCW in NDC is negative area in screen coords)
-            float area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
-            if (Math.abs(area) < 0.05f) continue;
-            if (culling != PolygonMode.CULL_NONE) {
-                boolean isFront = (winding == PolygonMode.WINDING_CCW) ? (area < 0f) : (area > 0f);
-                if (culling == PolygonMode.CULL_BACK && !isFront) continue;
-                if (culling == PolygonMode.CULL_FRONT && isFront) continue;
-            }
-
-            int minX = Math.max(clipMinX, (int) Math.floor(Math.min(x0, Math.min(x1, x2))));
-            int maxX = Math.min(clipMaxX, (int) Math.ceil(Math.max(x0, Math.max(x1, x2))));
-            int minY = Math.max(clipMinY, (int) Math.floor(Math.min(y0, Math.min(y1, y2))));
-            int maxY = Math.min(clipMaxY, (int) Math.ceil(Math.max(y0, Math.max(y1, y2))));
-            if (minX > maxX || minY > maxY) continue;
+            float d0 = cz0 + cw0;
+            float d1 = cz1 + cw1;
+            float d2 = cz2 + cw2;
+            if (d0 < 0f && d1 < 0f && d2 < 0f) continue;
+            if (cw0 <= 0.001f && cw1 <= 0.001f && cw2 <= 0.001f) continue;
 
             float u0 = 0, v0 = 0, u1 = 0, v1 = 0, u2 = 0, v2 = 0;
             if (texArr != null) {
@@ -409,51 +480,61 @@ public class Graphics3D {
                 flatColor = (a << 24) | (r << 16) | (g << 8) | b;
             }
 
-            float invArea = 1f / area;
-            for (int py = minY; py <= maxY; py++) {
-                float fy = py + 0.5f;
-                int rowOff = py * bw;
-                for (int px = minX; px <= maxX; px++) {
-                    float fx = px + 0.5f;
-                    float e0 = (x1 - x0) * (fy - y0) - (y1 - y0) * (fx - x0);
-                    float e1 = (x2 - x1) * (fy - y1) - (y2 - y1) * (fx - x1);
-                    float e2 = (x0 - x2) * (fy - y2) - (y0 - y2) * (fx - x2);
-                    if (area < 0f) {
-                        if (e0 > 0f || e1 > 0f || e2 > 0f) continue;
-                    } else {
-                        if (e0 < 0f || e1 < 0f || e2 < 0f) continue;
+            if (d0 >= 0f && d1 >= 0f && d2 >= 0f && cw0 > 0.001f && cw1 > 0.001f && cw2 > 0.001f) {
+                rasterizeTriangle(
+                        cx0, cy0, cz0, cw0, u0, v0,
+                        cx1, cy1, cz1, cw1, u1, v1,
+                        cx2, cy2, cz2, cw2, u2, v2,
+                        bw, clipMinX, clipMinY, clipMaxX, clipMaxY,
+                        culling, winding, depthTest, depthWrite,
+                        blendMode, flatColor, hasTex, texPix, texW, texH, repeatS, repeatT);
+                continue;
+            }
+
+            // Sutherland-Hodgman clip against near plane (cz + cw >= 0)
+            clipIn[0]  = cx0; clipIn[1]  = cy0; clipIn[2]  = cz0; clipIn[3]  = cw0; clipIn[4]  = u0; clipIn[5]  = v0;
+            clipIn[6]  = cx1; clipIn[7]  = cy1; clipIn[8]  = cz1; clipIn[9]  = cw1; clipIn[10] = u1; clipIn[11] = v1;
+            clipIn[12] = cx2; clipIn[13] = cy2; clipIn[14] = cz2; clipIn[15] = cw2; clipIn[16] = u2; clipIn[17] = v2;
+
+            int outCount = 0;
+            for (int e = 0; e < 3; e++) {
+                int aOff = e * 6;
+                int bOff = ((e + 1) % 3) * 6;
+                float da = clipIn[aOff + 2] + clipIn[aOff + 3];
+                float db = clipIn[bOff + 2] + clipIn[bOff + 3];
+                boolean inA = da >= 0f;
+                boolean inB = db >= 0f;
+                if (inA) {
+                    int o = outCount * 6;
+                    for (int k = 0; k < 6; k++) clipOut[o + k] = clipIn[aOff + k];
+                    outCount++;
+                }
+                if (inA != inB && outCount < 4) {
+                    float t = da / (da - db);
+                    int o = outCount * 6;
+                    for (int k = 0; k < 6; k++) {
+                        clipOut[o + k] = clipIn[aOff + k] + t * (clipIn[bOff + k] - clipIn[aOff + k]);
                     }
+                    outCount++;
+                }
+            }
 
-                    float b0 = e1 * invArea;
-                    float b1 = e2 * invArea;
-                    float b2 = 1f - b0 - b1;
-                    float z = b0 * z0 + b1 * z1 + b2 * z2;
-                    if (z < 0f || z > 1f) continue;
-
-                    int idx = rowOff + px;
-                    if (depthTest && z > depthBuf[idx]) continue;
-
-                    int srcCol = flatColor;
-                    if (texArr != null && texPix != null) {
-                        float wInv = b0 * iw0 + b1 * iw1 + b2 * iw2;
-                        float u, v;
-                        if (wInv > 1e-6f) {
-                            u = (b0 * u0 * iw0 + b1 * u1 * iw1 + b2 * u2 * iw2) / wInv;
-                            v = (b0 * v0 * iw0 + b1 * v1 * iw1 + b2 * v2 * iw2) / wInv;
-                        } else {
-                            u = b0 * u0 + b1 * u1 + b2 * u2;
-                            v = b0 * v0 + b1 * v1 + b2 * v2;
-                        }
-                        int tx = sampleCoord(u, texW, repeatS);
-                        int ty = sampleCoord(v, texH, repeatT);
-                        srcCol = texPix[ty * texW + tx];
-                    }
-
-                    if (blendMode == CompositingMode.ALPHA && (srcCol >>> 24) < 8) continue;
-                    if (depthWrite) depthBuf[idx] = z;
-                    colorBuf[idx] = (blendMode == CompositingMode.REPLACE)
-                            ? (srcCol | 0xFF000000)
-                            : blendPixel(colorBuf[idx], srcCol, blendMode);
+            if (outCount >= 3) {
+                rasterizeTriangle(
+                        clipOut[0], clipOut[1], clipOut[2], clipOut[3], clipOut[4], clipOut[5],
+                        clipOut[6], clipOut[7], clipOut[8], clipOut[9], clipOut[10], clipOut[11],
+                        clipOut[12], clipOut[13], clipOut[14], clipOut[15], clipOut[16], clipOut[17],
+                        bw, clipMinX, clipMinY, clipMaxX, clipMaxY,
+                        culling, winding, depthTest, depthWrite,
+                        blendMode, flatColor, hasTex, texPix, texW, texH, repeatS, repeatT);
+                if (outCount == 4) {
+                    rasterizeTriangle(
+                            clipOut[0], clipOut[1], clipOut[2], clipOut[3], clipOut[4], clipOut[5],
+                            clipOut[12], clipOut[13], clipOut[14], clipOut[15], clipOut[16], clipOut[17],
+                            clipOut[18], clipOut[19], clipOut[20], clipOut[21], clipOut[22], clipOut[23],
+                            bw, clipMinX, clipMinY, clipMaxX, clipMaxY,
+                            culling, winding, depthTest, depthWrite,
+                            blendMode, flatColor, hasTex, texPix, texW, texH, repeatS, repeatT);
                 }
             }
         }

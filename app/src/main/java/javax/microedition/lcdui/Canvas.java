@@ -29,7 +29,7 @@ public abstract class Canvas extends Displayable {
 
     public static volatile Canvas currentInstance;
 
-    // 480x800 Portrait internal & display buffer
+    // 240x400 Portrait internal & display buffer
     private Image backBufferImage;
     private Graphics bufferGraphics;
     private Bitmap frontBitmap;
@@ -42,10 +42,10 @@ public abstract class Canvas extends Displayable {
     public Canvas() {
         currentInstance = this;
         try {
-            backBufferImage = Image.createImage(480, 800);
+            backBufferImage = Image.createImage(240, 400);
             bufferGraphics = backBufferImage.getGraphics();
 
-            frontBitmap = Bitmap.createBitmap(480, 800, Bitmap.Config.ARGB_8888);
+            frontBitmap = Bitmap.createBitmap(240, 400, Bitmap.Config.ARGB_8888);
             frontCanvas = new android.graphics.Canvas(frontBitmap);
 
             displayBitmap = frontBitmap;
@@ -53,11 +53,11 @@ public abstract class Canvas extends Displayable {
     }
 
     public int getWidth() {
-        return 480;
+        return 240;
     }
 
     public int getHeight() {
-        return 800;
+        return 400;
     }
 
     public boolean hasPointerEvents() {

@@ -16,6 +16,7 @@ public class Loader {
 
     private final ArrayList<Object3D> objects = new ArrayList<>();
     private final ArrayList<Object3D> rootObjects = new ArrayList<>();
+    private final java.util.HashSet<Integer> referencedIndices = new java.util.HashSet<>();
 
     private Loader() {
         objects.add(null); // index 0 is null
@@ -76,6 +77,12 @@ public class Loader {
             parseSection(sectionBytes);
             pos += totalLen;
         }
+        for (int i = 1; i < objects.size(); i++) {
+            Object3D obj = objects.get(i);
+            if (obj != null && !referencedIndices.contains(i)) {
+                rootObjects.add(obj);
+            }
+        }
     }
 
     private static byte[] inflateZlib(byte[] src, int off, int len, int expectedLen) throws IOException {
@@ -110,9 +117,6 @@ public class Loader {
             Reader r = new Reader(sec, p, len);
             Object3D obj = readObject(type, r);
             objects.add(obj);
-            if (obj != null && isRootCandidate(obj)) {
-                rootObjects.add(obj);
-            }
             p += len;
         }
     }
@@ -128,6 +132,7 @@ public class Loader {
 
     private Object3D getObj(int index) {
         if (index <= 0 || index >= objects.size()) return null;
+        referencedIndices.add(index);
         return objects.get(index);
     }
 
